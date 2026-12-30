@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime
 from urllib.parse import parse_qs, quote, urlparse
 
 from ..textutil import iso_week_range
@@ -34,6 +35,8 @@ class Rimi(Fetcher):
                     vf, vt = iso_week_range(int(year), int(number), 1)
                 except ValueError:
                     pass
+            if typ == "weekly" and not vf:
+                number, vf, vt = self.weekly_dates(slug, text, number)
             series = "weekly" if typ == "weekly" else re.sub(r"-?nr-\d+$|-?20\d\d", "", slug) or slug
             out.append(IssueInfo(
                 chain=self.chain, key=f"{year}/{typ}/{slug}", series=series, title=text or slug,
@@ -41,6 +44,25 @@ class Rimi(Fetcher):
                 meta={"type": typ}, parser="rimi",
             ))
         return out
+
+    @staticmethod
+    def weekly_dates(slug: str, text: str, number: str | None = None):
+        """(number, valid from, valid to) of a weekly leaflet whose address does not end in 'nr-NN': the dates in the
+        address ('…-nr-52-53-20261229-20270104', holiday weeks 2026-12), else 'Nr. 53 (2026)' in the link text."""
+        t = re.search(r"Nr\.?\s*(\d{1,2})(?:\s*\((20\d\d)\))?", text or "")
+        if t:
+            number = t.group(1)
+        d = re.search(r"(?<!\d)(20\d{6})-(20\d{6})(?!\d)", slug)
+        try:
+            if d:
+                vf, vt = (datetime.strptime(x, "%Y%m%d").date() for x in d.groups())
+                if vf <= vt:
+                    return number, vf, vt
+            if t and t.group(2):
+                return number, *iso_week_range(int(t.group(2)), int(number), 1)
+        except ValueError:
+            pass
+        return number, None, None
 
     def download(self, issue, folder):
         page = self.http.browser.render(issue.source_url, capture=r"/Enrichments/", settle_ms=4000)

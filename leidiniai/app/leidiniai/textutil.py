@@ -92,9 +92,13 @@ def find_dates(text: str, ref: date) -> list[tuple[int, date]]:
     return out
 
 
+# one month for both days: 'gruodžio 2 – 15 d.' (Šilas Nr. 24, 2026-12) → 'gruodžio 2 d. – gruodžio 15 d.'
+_SHARED_MONTH = re.compile(r"([A-Za-zĄČĘĖĮŠŲŪŽąčęėįšųūž]{3,})\s+(\d{1,2})\s*[–—-]\s*(\d{1,2})\s*d\b\.?")
+
+
 def parse_range(text: str, ref: date) -> tuple[date | None, date | None]:
     """'2026.11.12 - 2026.11.25', '2026 m. lapkričio 18 d. – gruodžio 1 d.', 'Nuo lapkričio 16 d.', 'Iki 11.23'."""
-    ds = find_dates(text, ref)
+    ds = find_dates(_SHARED_MONTH.sub(r"\1 \2 d. – \1 \3 d.", text or ""), ref)
     if not ds:
         return None, None
     if len(ds) >= 2:

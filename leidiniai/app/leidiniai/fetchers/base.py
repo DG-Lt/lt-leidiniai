@@ -41,6 +41,7 @@ class Fetcher:
         self.http = http
         self.log = log
         self.today = today
+        self.warnings: list[str] = []  # for the run summary: a listed leaflet that can't be read
 
     def discover(self) -> list[IssueInfo]:
         raise NotImplementedError

@@ -113,3 +113,11 @@ Checked page by page against the week 46/47 files; regression pages in `tests/fi
 - Some Lidl offers run only 1–3 days: the date is printed in front of the name, "11.21–11.22" with the dot as a
   separate glyph → text "11 21–11 22 PILOS / POLMLEK SVIESTAS …", repeated at the end as "Nuo šeštadienio, 11 21,
   iki 11 22". 0.8.1 turns it into the offer's own dates (week 47 food: 3 offers).
+
+## Site check 2026-12-31 (from the running app and the public pages)
+- **Norfa**: /leidiniai/ shows several leaflets, the newest special one first ("SKONIO STEBUKLAI ŠVENTĖMS" 2026.12.08 - 2027.01.04, then "NORFA Nr. 25 (525)" 2026.12.10 - 2027.01.04). The download buttons are not links. Which `/leidiniai/download/<n>` belongs to which leaflet is not confirmed → 0.8.3 checks the file's text.
+- **Rimi**: holiday weekly address `2026/weekly/rimi-savaitinis-leidinys-nr-52-53-20261229-20270104/`, link text "Savaitinis akcijų leidinys Nr. 53 (2026)". The app found no weekly leaflet for 2026-12-22 … 12-28.
+- **Maxima**: the offer set changes 2–3 times a week and can go back to an earlier set.
+- **Šilas**: heading with one month for both days: "Kainos galioja 2026 m. gruodžio 2 – 15 d."; now 16–20 pages.
+- **IKI**: the weekly PDF can be uploaded again under a new file name mid-week (Nr. 49, 12-04); one-shop leaflets (6–8 offers) appear Thu–Fri.
+- **Vynoteka**: /gerimu-leidinys-2026-26 (seen 12-29 and 12-30) has no PDF, `<Flyer>` or video that the app knows; layout to be checked.

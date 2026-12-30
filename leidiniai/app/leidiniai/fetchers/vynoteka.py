@@ -99,5 +99,9 @@ class Vynoteka(Fetcher):
         if "<publication-video" in page:
             self.log.info("vynoteka: %s is a video only – nothing to read", title)
             return None
-        self.log.warning("vynoteka: %s – no PDF, page viewer or video found (layout changed?)", url)
+        hints = re.findall(r"<(?:iframe|embed|object|[Ff]lyer|publication-)[^>]{0,160}|[^\s\"'<>]{0,80}\.pdf\b"
+                           r"|/upload/[^\s\"'<>]{0,80}", page)
+        self.log.warning("vynoteka: %s – no PDF, page viewer or video found (layout changed?); page %d bytes, dates %s … %s,"
+                         " parts: %s", url, len(page), vf, vt, "; ".join(dict.fromkeys(hints[:12])) or "none")
+        self.warnings.append(f"{title}: puslapyje nerasta nei PDF, nei puslapių ({url})")
         return None
