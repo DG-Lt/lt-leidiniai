@@ -180,6 +180,23 @@ MIGRATIONS: list[str] = [
     UPDATE issues SET status='waiting_parser', parse_attempts=0
     WHERE status='parse_failed' AND (chain='silas' OR json_extract(meta, '$.parser')='vision') AND (valid_to IS NULL OR valid_to >= date('now'));
     """,
+    # 10 (0.8.3): dates the older versions could not read – Rimi weekly leaflets with dates in the address, Šilas Nr. 24
+    # ("gruodžio 2 – 15 d.", no longer listed); Norfa leaflet still valid but (almost) without offers: its PDF was
+    # another leaflet's → download again
+    """
+    UPDATE issues SET
+        valid_from = substr(key,-17,4)||'-'||substr(key,-13,2)||'-'||substr(key,-11,2),
+        valid_to   = substr(key,-8,4)||'-'||substr(key,-4,2)||'-'||substr(key,-2,2)
+    WHERE chain='rimi' AND series='weekly' AND valid_to IS NULL
+        AND key GLOB '*-20[0-9][0-9][0-9][0-9][0-9][0-9]-20[0-9][0-9][0-9][0-9][0-9][0-9]';
+    UPDATE issues SET valid_from='2026-12-02', valid_to='2026-12-15' WHERE chain='silas' AND key='2026-24' AND valid_to IS NULL;
+    UPDATE offers SET
+        valid_from = COALESCE(valid_from, (SELECT i.valid_from FROM issues i WHERE i.id = offers.issue_id)),
+        valid_to   = COALESCE(valid_to,   (SELECT i.valid_to   FROM issues i WHERE i.id = offers.issue_id))
+    WHERE valid_to IS NULL AND chain IN ('rimi','silas');
+    UPDATE issues SET status='new', attempts=0, parse_attempts=0, error=NULL
+    WHERE chain='norfa' AND series='leidinys' AND status='parsed' AND COALESCE(offers,0) < 10 AND valid_to >= date('now');
+    """,
 ]
 
 

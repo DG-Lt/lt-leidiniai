@@ -13,6 +13,31 @@ from ..textutil import parse_range
 from .base import Fetcher, FileRef, IssueInfo
 
 
+DATES = re.compile(r"20\d\d\.\d\d\.\d\d\s*[-–]\s*20\d\d\.\d\d\.\d\d")
+DOWNLOAD = re.compile(r"leidiniai/download/(\d+)")
+DOWNLOAD_URL = "https://www.norfa.lt/leidiniai/download/{n}"
+MAX_CANDIDATES = 3
+ENOUGH_PRICES = 20
+
+
+def pdf_score(path, number: str) -> tuple[bool, int]:
+    """(prints the leaflet's number, prices in the text layer). number: '25 (525)'."""
+    import pdfplumber
+    m = re.match(r"(\d+)(?:\s*\((\d+)\))?", number)
+    rx = re.compile("|".join([rf"\bNr\.?\s*{m.group(1)}\b"] + ([rf"\b{m.group(2)}\b"] if m.group(2) else []))) if m else None
+    printed, prices = False, 0
+    try:
+        with pdfplumber.open(path) as pdf:
+            for page in pdf.pages:
+                t = page.extract_text() or ""
+                printed = printed or bool(rx and rx.search(t))
+                prices += len(re.findall(r"\b\d{1,3},\d\d\b", t))
+                page.close()
+    except Exception:
+        return False, 0
+    return printed, prices
+
+
 class Norfa(Fetcher):
     chain = "norfa"
     listing_url = "https://www.norfa.lt/leidiniai/"
@@ -23,17 +48,18 @@ class Norfa(Fetcher):
         downloads = [u for u, _ in self.links(html, r"https?://www\.norfa\.lt/leidiniai/download/\d+")]
         downloads += [f"https://www.norfa.lt/leidiniai/download/{n}"
                       for n in re.findall(r"leidiniai/download/(\d+)", html)]
-        downloads = list(dict.fromkeys(downloads)) or ["https://www.norfa.lt/leidiniai/download/1"]
+        downloads = list(dict.fromkeys(downloads))
         out = []
-        for i, m in enumerate(re.finditer(r"NORFA\s+Nr\.\s*(\d+)\s*(?:\((\d+)\))?", text)):
+        for m in re.finditer(r"NORFA\s+Nr\.\s*(\d+)\s*(?:\((\d+)\))?", text):
             short, total = m.group(1), m.group(2)
             vf, vt = parse_range(text[m.end():m.end() + 80], self.today)
             key = total or f"{self.today.year}-{short}"
-            url = downloads[min(i, len(downloads) - 1)]
+            pos = len(DATES.findall(text[:m.start()]))  # leaflets listed above this one
+            urls = self.pdf_candidates(html, m.group(0), pos, downloads)
             out.append(IssueInfo(
                 chain=self.chain, key=key, series="leidinys", title=m.group(0).strip(),
                 number=f"{short} ({total})" if total else short, valid_from=vf, valid_to=vt,
-                source_url=self.listing_url, files=[FileRef(url, f"Norfa{key}.pdf")], parser="pdf",
+                source_url=self.listing_url, files=[FileRef(u, f"Norfa{key}.pdf") for u in urls], parser="pdf",
             ))
         try:
             promos = self.promotions()
@@ -43,6 +69,57 @@ class Norfa(Fetcher):
         if promos:
             out.append(promos)
         return out
+
+    # -- which PDF belongs to "NORFA Nr. N" ------------------------------------
+    def pdf_candidates(self, html: str, heading: str, pos: int, listed: list[str]) -> list[str]:
+        """Download addresses to try for one leaflet, best first. Since 2026-12 the page also shows a festive leaflet
+        above it ("SKONIO STEBUKLAI ŠVENTĖMS"), so the first address is no longer always the price leaflet."""
+        out = []
+        num = re.sub(r"\s+", " ", heading)
+        node = self.soup(html).find(string=lambda s: s and num in re.sub(r"\s+", " ", s))
+        el = node.parent if node else None
+        while el is not None and len(DATES.findall(el.get_text(" ", strip=True))) <= 1:  # stay inside its own block
+            m = DOWNLOAD.search(str(el))
+            if m:
+                out.append(DOWNLOAD_URL.format(n=m.group(1)))
+                break
+            el = el.parent
+        if pos < len(listed):
+            out.append(listed[pos])
+        out.append(DOWNLOAD_URL.format(n=pos + 1))
+        out += listed + [DOWNLOAD_URL.format(n=1)]
+        return list(dict.fromkeys(out))[:MAX_CANDIDATES]
+
+    def download(self, issue, folder):
+        """The leaflet's own PDF among the candidates: the one that prints its number and prices."""
+        if len(issue.files) < 2:
+            return super().download(issue, folder)
+        best = None
+        errors = []
+        for n, f in enumerate(issue.files, 1):
+            tmp = folder / f"kandidatas-{n}.pdf"
+            try:
+                got = self.http.download(f.url, tmp, referer=self.listing_url)
+            except Exception as e:
+                errors.append(f"{f.url}: {e}")
+                self.log.info("norfa: %s not downloaded: %s", f.url, e)
+                continue
+            score = pdf_score(tmp, issue.number or "")
+            self.log.info("norfa: %s – number printed: %s, %d price(s) in the text", f.url, "yes" if score[0] else "no", score[1])
+            if best is None or score > best[0]:
+                if best:
+                    best[2].unlink(missing_ok=True)
+                best = (score, got, tmp)
+            else:
+                tmp.unlink(missing_ok=True)
+            if score[0] and score[1] >= ENOUGH_PRICES:
+                break
+        if best is None:
+            raise RuntimeError("; ".join(errors) or "no PDF")
+        _, got, tmp = best
+        dest = folder / issue.files[0].name
+        tmp.replace(dest)
+        return [{**got, "name": dest.name, "path": str(dest)}]
 
     PROMOS_URL = "https://www.norfa.lt/akciju-puslapiai/akcijos?start={n}"
     MAX_PROMO_PAGES = 10

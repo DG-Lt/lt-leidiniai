@@ -50,14 +50,14 @@ def _leaflet(i) -> dict:
 
 
 def chain_leaflet(conn, chain: str, today: date) -> tuple[str, dict]:
-    """State = title of the main leaflet valid today (newest start, then most offers); attributes list all
-    current and upcoming leaflets."""
+    """State = title of the main leaflet valid today (most offers, then newest start: a one-shop IKI leaflet with 7
+    offers must not hide the weekly one); attributes list all current and upcoming leaflets."""
     t = today.isoformat()
     rows = conn.execute(f"SELECT * FROM issues WHERE chain=? AND status IN ({','.join('?' * len(LIVE))})"
                         " AND (valid_to IS NULL OR valid_to >= ?)", (chain, *LIVE, t)).fetchall()
     rows = [r for r in rows if not json.loads(r["meta"] or "{}").get("listed_only")]
     cur = sorted((r for r in rows if _current(r, t)),
-                 key=lambda r: (r["valid_from"] or "", r["offers"] or 0, r["id"]), reverse=True)
+                 key=lambda r: (r["offers"] or 0, r["valid_from"] or "", r["id"]), reverse=True)
     nxt = sorted((r for r in rows if r["valid_from"] and r["valid_from"] > t), key=lambda r: (r["valid_from"], -r["id"]))
     st = conn.execute("SELECT * FROM chain_state WHERE chain=?", (chain,)).fetchone()
     main = cur[0] if cur else None
@@ -118,6 +118,23 @@ def watched_on_sale(conn, today: date, mark_hits: bool = False, ending_days: int
                         "items": items[:MAX_WATCH_ITEMS], "truncated": len(items) > MAX_WATCH_ITEMS}
 
 
+MAIN_SERIES_MIN = 100   # a series that has had this many offers in one leaflet is a main price leaflet
+POOR_SHARE = 0.1        # … and one with less than this share of it was not read properly
+
+
+def poor_readings(conn, chains, today: date) -> list[str]:
+    """Main leaflets with (almost) no offers: wrong file or a new layout. Norfa Nr. 25 had 0 for three weeks unnoticed."""
+    q = ",".join("?" * len(chains)) or "''"
+    out = []
+    for r in conn.execute(f"SELECT i.*, (SELECT MAX(p.offers) FROM issues p WHERE p.chain=i.chain AND p.series=i.series) AS best"
+                          f" FROM issues i WHERE i.chain IN ({q}) AND i.status='parsed' AND i.valid_to >= ? ORDER BY i.id",
+                          (*chains, today.isoformat())):
+        if (r["best"] or 0) >= MAIN_SERIES_MIN and (r["offers"] or 0) < POOR_SHARE * r["best"]:
+            out.append(f"{CHAIN_NAMES[r['chain']]} „{r['title']}“: tik {r['offers'] or 0} pasiūl. (anksčiau iki {r['best']})"
+                       " – ne tas failas arba pasikeitė maketas")
+    return out
+
+
 def problems(conn, chains, today: date) -> list[str]:
     """Reasons for the 'problem' binary sensor: failed last check, leaflets that failed to download/parse."""
     t = today.isoformat()
@@ -139,7 +156,7 @@ def problems(conn, chains, today: date) -> list[str]:
             out.append(f"{CHAIN_NAMES[r['chain']]} „{r['title']}“ neperskaitytas iš naujo: {m['reread_error'][:200]}")
         if m.get("failed_pages"):
             out.append(f"{CHAIN_NAMES[r['chain']]} „{r['title']}“: neperskaityti puslapiai {', '.join(map(str, m['failed_pages']))}")
-    return out
+    return out + poor_readings(conn, chains, today)
 
 
 def last_run(conn) -> tuple[str | None, dict]:
@@ -171,6 +188,13 @@ def watch_hit_key(r) -> str:
     return f"{r['issue_id']}:{r['page']}:{r['price']}:{r['old_price']}"
 
 
+def watch_content_key(r) -> str:
+    """The same offer in another leaflet (0.8.3): Maxima's page snapshot changes several times a week and IKI uploads a
+    corrected file, but the offer (name, prices, end date) is the one already announced."""
+    end = r["valid_to"] or f"#{r['issue_id']}"
+    return f"{r['chain']}|{r['name_key']}|{r['price']}|{r['old_price']}|{end}"
+
+
 def watch_hits(conn, today: date) -> list[dict]:
     """Watched offers valid today or later from leaflets **first seen** after the watch term was added (re-reading
     a leaflet does not make its offers new). Each: one event.leidiniai_watch_hit (mqtt.Bridge.announce_watch_hits)."""
@@ -190,7 +214,7 @@ def watch_hits(conn, today: date) -> list[dict]:
         if not ts or k in seen:
             continue
         seen.add(k)
-        out.append({"key": k, "term": ts[0]["term"], "chain": r["chain"], "chain_name": CHAIN_NAMES[r["chain"]],
+        out.append({"key": k, "content_key": watch_content_key(r), "term": ts[0]["term"], "chain": r["chain"], "chain_name": CHAIN_NAMES[r["chain"]],
                     "name": r["name"], "price": eur(r["price"]), "old_price": eur(r["old_price"]),
                     "discount": r["discount_text"] or (f"-{r['discount_pct']}%" if r["discount_pct"] else None),
                     "card": bool(r["card"]), "valid_from": r["valid_from"], "valid_to": r["valid_to"],

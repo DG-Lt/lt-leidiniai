@@ -42,6 +42,10 @@ def upsert(conn, info, now) -> tuple[int, bool]:
     vt = info.valid_to.isoformat() if info.valid_to else None
     with conn:
         if r:
+            end = json.loads(r["meta"] or "{}").get("unlisted")
+            if end:  # closed because it was off the page (close_unlisted), now listed again
+                conn.execute("UPDATE issues SET valid_to=NULL, meta=json_remove(meta,'$.unlisted') WHERE id=?", (r["id"],))
+                conn.execute("UPDATE offers SET valid_to=NULL WHERE issue_id=? AND valid_to=?", (r["id"], end))
             if info.meta.get("listed_only"):
                 conn.execute("UPDATE issues SET last_seen=? WHERE id=?", (now, r["id"]))
             else:
@@ -59,6 +63,51 @@ def upsert(conn, info, now) -> tuple[int, bool]:
             (info.chain, info.key, info.series, info.title, info.number, vf, vt, info.source_url,
              json.dumps(info.meta, ensure_ascii=False), "new", now, now))
         return cur.lastrowid, True
+
+
+def revive(conn, issue_id: int, log) -> None:
+    """A snapshot can come back: Maxima's offers after a weekend are again exactly the set seen before it. It is the
+    current one, not 'superseded' (2026-12-14 and 12-25…28: Maxima showed 'nėra')."""
+    r = conn.execute("SELECT chain, title, offers FROM issues WHERE id=? AND status='superseded'", (issue_id,)).fetchone()
+    if r:
+        with conn:
+            conn.execute("UPDATE issues SET status=? WHERE id=?", ("new" if r["offers"] is None else "parsed", issue_id))
+        log.info("%s: %s is on the page again", r["chain"], r["title"])
+
+
+def replace_reissued(conn, chain: str, infos, log) -> None:
+    """The same leaflet uploaded again under another file name (IKI Nr. 49, 2026-12-04): the listed one replaces the
+    old one, so its offers don't show twice."""
+    listed = {i.key for i in infos}
+    for k in listed:
+        n = conn.execute("SELECT * FROM issues WHERE chain=? AND key=? AND status='parsed' AND offers>0"
+                         " AND number IS NOT NULL AND valid_from IS NOT NULL AND valid_to IS NOT NULL", (chain, k)).fetchone()
+        if not n:
+            continue
+        for o in conn.execute("SELECT id, key FROM issues WHERE chain=? AND series=? AND number=? AND valid_from=? AND valid_to=?"
+                              " AND id<? AND status NOT IN ('superseded','expired')",
+                              (chain, n["series"], n["number"], n["valid_from"], n["valid_to"], n["id"])).fetchall():
+            if o["key"] not in listed:
+                with conn:
+                    conn.execute("UPDATE issues SET status='superseded' WHERE id=?", (o["id"],))
+                log.info("%s: %s replaces %s (same leaflet, new file)", chain, k, o["key"])
+
+
+def close_unlisted(conn, chain: str, infos, log) -> None:
+    """A leaflet without printed dates ends when the shop takes it off its page (Rimi alcohol catalogues Nr. 23–25 were
+    still 'current' next to Nr. 26). upsert() opens it again if it comes back."""
+    listed = {i.key for i in infos}
+    for r in conn.execute("SELECT id, key, meta, last_seen FROM issues WHERE chain=? AND valid_to IS NULL"
+                          " AND status NOT IN ('superseded','expired')", (chain,)).fetchall():
+        if r["key"] in listed:
+            continue
+        end = r["last_seen"][:10]
+        meta = {**json.loads(r["meta"] or "{}"), "unlisted": end}
+        with conn:
+            conn.execute("UPDATE issues SET valid_to=?, meta=? WHERE id=?",
+                         (end, json.dumps(meta, ensure_ascii=False), r["id"]))
+            conn.execute("UPDATE offers SET valid_to=? WHERE issue_id=? AND valid_to IS NULL", (end, r["id"]))
+        log.info("%s: %s is no longer listed, closed (last seen %s)", chain, r["key"], end)
 
 
 def run(chain: str, trigger: str, settings) -> dict:
@@ -80,6 +129,7 @@ def run(chain: str, trigger: str, settings) -> dict:
         infos = f.discover()
         summary["timings"]["discover_s"] = round(time.monotonic() - t, 1)
         summary["issues_listed"] = len(infos)
+        summary["warnings"] += getattr(f, "warnings", [])
         log.info("%s: %d leaflet(s) listed", chain, len(infos))
         if not infos:
             summary["warnings"].append("no leaflet found on the listing page")
@@ -90,6 +140,8 @@ def run(chain: str, trigger: str, settings) -> dict:
                 summary["new_issues"].append({"id": iid, "key": info.key, "title": info.title,
                                               "valid_from": str(info.valid_from or ""), "valid_to": str(info.valid_to or "")})
                 log.info("%s: new leaflet %s – %s (%s … %s)", chain, info.key, info.title, info.valid_from, info.valid_to)
+            else:
+                revive(conn, iid, log)
             row = conn.execute("SELECT * FROM issues WHERE id=?", (iid,)).fetchone()
             if row["status"] not in ("new", "failed") or info.meta.get("listed_only"):
                 continue
@@ -137,6 +189,9 @@ def run(chain: str, trigger: str, settings) -> dict:
                 with conn:
                     conn.execute("UPDATE issues SET status='superseded' WHERE chain=? AND series=? AND key<>?"
                                  " AND status NOT IN ('superseded','expired')", (info.chain, info.series, info.key))
+        if infos:
+            replace_reissued(conn, chain, infos, log)
+            close_unlisted(conn, chain, infos, log)
     except Exception as e:
         status = "error"
         summary["errors"].append(str(e))

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.3
+Fixes from the December check of the running app.
+
+- **Norfa: the right PDF.** Norfa's page now also shows a festive leaflet above "NORFA Nr. 25 (525)" and the app took
+  the first download address, so Nr. 25 had 0 offers. The address is now looked up in the leaflet's own block; when
+  the page doesn't show it, up to three PDFs are tried and the one with the leaflet's number and prices is kept.
+  A valid Norfa leaflet with (almost) no offers is downloaded again at the next night check.
+- **Maxima no longer shows "nėra"** when its offers go back to a set seen earlier (12-14 and 12-25 … 12-28).
+- **Rimi:** dates of weekly leaflets with a new kind of address ("…-nr-52-53-20261229-20270104"). Without them the
+  next weekly leaflet would have been looked for only after 7 days.
+- **Šilas:** "gruodžio 2 – 15 d." (one month for both days) is read as dates; Nr. 24 stayed current after 12-15.
+- **Leaflets without dates** (Rimi alcohol catalogues) end when the shop takes them off its page; they open again if
+  they come back.
+- **IKI:** the same leaflet uploaded again under another file name replaces the first one instead of doubling it.
+- `event.leidiniai_watch_hit`: the same offer (name, prices, end date) in Maxima's next snapshot, in a re-uploaded
+  leaflet or in two shop leaflets of one chain is announced once.
+- `sensor.leidiniai_<chain>_leaflet` shows the leaflet with the most offers, not the newest: a one-shop IKI leaflet
+  with 7 offers no longer hides the weekly one.
+- `binary_sensor.leidiniai_problem` also reports a main leaflet with (almost) no offers.
+- Vynoteka: a listed leaflet whose page can't be read counts as a run warning; the log says what the page holds.
+
 ## 0.8.2
 **Picture reader**
 - A cut-off answer no longer fails the leaflet (Šilas Nr. 23 page 2 hit the answer-length limit three nights in a

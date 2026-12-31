@@ -36,7 +36,7 @@ AVAIL = f"{BASE}/status"
 CMD_CHECK = f"{BASE}/cmd/check_now"
 CMD_PICTURES = f"{BASE}/cmd/read_pictures"
 FAST_S = 10                # activity and picture reader state are looked at this often (published only on change)
-WATCH_KEEP = 2000
+WATCH_KEEP = 4000
 WATCH_KV = "watch_announced_v2"  # 0.8.1: key = leaflet, page, prices (0.8.0 "watch_announced" used the name)
 HA_STATUS = "homeassistant/status"
 DISCOVERY_PREFIX = "homeassistant"
@@ -285,7 +285,7 @@ class Bridge:
         """First start (and 0.8.1, new key format): watched offers already there are not announced."""
         with db.session(self.settings) as conn:
             if db.kv_get(conn, WATCH_KV) is None:
-                db.kv_set(conn, WATCH_KV, [h["key"] for h in ha_state.watch_hits(conn, self.today())])
+                db.kv_set(conn, WATCH_KV, [k for h in ha_state.watch_hits(conn, self.today()) for k in (h["key"], h["content_key"])])
 
     def announce_watch_hits(self):
         if not self.client or not self.connected:
@@ -294,14 +294,16 @@ class Bridge:
             done = list(db.kv_get(conn, WATCH_KV, []))
             have = set(done)
             for h in ha_state.watch_hits(conn, self.today()):
-                if h["key"] in have:
+                keys = [k for k in (h["key"], h["content_key"]) if k not in have]
+                known = len(keys) < 2  # announced from this leaflet, or the same offer from another one
+                done += keys
+                have.update(keys)
+                if known:
                     continue
-                ev = {"event_type": "watch_hit", **{k: v for k, v in h.items() if k != "key"},
+                ev = {"event_type": "watch_hit", **{k: v for k, v in h.items() if k not in ("key", "content_key")},
                       "url": f"{self.panel_path}{h['path']}" if self.panel_path else None}
                 self._pub(f"{BASE}/event/watch_hit", ev, retain=False)
                 log.info("MQTT: watched offer event – %s %s %s", h["chain_name"], h["name"], h["price"])
-                done.append(h["key"])
-                have.add(h["key"])
             db.kv_set(conn, WATCH_KV, done[-WATCH_KEEP:])
 
     # -- new leaflet events ----------------------------------------------------
